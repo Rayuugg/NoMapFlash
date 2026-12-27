@@ -10,6 +10,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // 把上面 3 段无空格连起来填进单引号里：
+        maven { url 'https://maven.aliyun.com/repository/public' }
     }
 }
 rootProject.name = "NoMapFlash"
