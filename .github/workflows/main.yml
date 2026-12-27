@@ -19,9 +19,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 配置 Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: 自动生成 Gradle Wrapper 并编译 Release APK
         run: |
           gradle wrapper --gradle-version 8.5
