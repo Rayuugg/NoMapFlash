@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.jd.o2o.rider</item>
+        <item>com.dada.mobile.shop.android</item>
+    </string-array>
+</resources>
