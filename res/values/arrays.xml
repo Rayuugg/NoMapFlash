@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <!-- 请替换为手机上京东秒送骑士的实际包名，例如 com.jd.o2o.rider 或 com.dada.mobile.shop.android -->
+        <item>com.jd.o2o.rider</item>
+        <item>com.dada.mobile.shop.android</item>
+    </string-array>
+</resources>
