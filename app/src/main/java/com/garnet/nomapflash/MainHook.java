@@ -9,8 +9,9 @@ import android.os.Looper;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.FrameLayout;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.webkit.WebView;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -20,11 +21,12 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class MainHook implements IXposedHookLoadPackage {
 
-    // 100ms 柔和平滑过渡
-    private static final long MASK_DELAY_MS = 100L;
-    // 贴近高德/腾讯地图日间底色的米白灰（不黑屏、不破坏状态栏）
-    private static final int MAP_DAY_BG = Color.parseColor("#F4F4F2");
-    private static boolean isMapPrewarmed = false;
+    // 等待内置地图完成首帧瓦片绘制的缓冲时间（ms）
+    private static final long RENDER_BUFFER_MS = 120L;
+    // 地图平滑显现的渐变动画时长（ms）
+    private static final long SMOOTH_FADE_MS = 220L;
+    // 柔和米白底色，完全匹配地图底色且不影响状态栏图标
+    private static final int MAP_BG_COLOR = Color.parseColor("#F5F5F3");
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -32,87 +34,57 @@ public class MainHook implements IXposedHookLoadPackage {
             return;
         }
 
-        // 1. 仅针对订单/地图页面设置地图同色底色，不改动状态栏属性
+        // 1. 订单页面窗口背景防闪烁 + 强制硬件加速合成
         XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 Activity activity = (Activity) param.thisObject;
                 String className = activity.getClass().getName().toLowerCase();
-
                 if (className.contains("order") || className.contains("map") || className.contains("detail") || className.contains("delivery")) {
                     if (activity.getWindow() != null) {
-                        activity.getWindow().setBackgroundDrawable(new ColorDrawable(MAP_DAY_BG));
+                        activity.getWindow().setBackgroundDrawable(new ColorDrawable(MAP_BG_COLOR));
+                        activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
                     }
-                }
-
-                if (!isMapPrewarmed && (className.contains("main") || className.contains("home"))) {
-                    isMapPrewarmed = true;
-                    prewarmMapEngine(lpparam.classLoader);
                 }
             }
         });
 
-        // 2. 同时拦截 SurfaceView 和 TextureView（涵盖高德/腾讯地图所有渲染视图）
-        XC_MethodHook mapViewHook = new XC_MethodHook() {
+        // 2. 拦截内置地图渲染视图（TextureView / SurfaceView / WebView），让视图本体平滑淡入
+        XC_MethodHook smoothRenderHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 final View mapView = (View) param.thisObject;
-                // 避免误伤相机扫码或视频播放控件，仅处理宽大于 300px 的大尺寸视图
+
+                // 跳过系统内部极小控件，仅处理地图级别的大视图
                 mapView.post(() -> {
-                    if (mapView.getWidth() > 300 && mapView.getHeight() > 300) {
-                        attachSmoothMask(mapView);
+                    if (mapView.getWidth() > 350 && mapView.getHeight() > 350) {
+                        startSmoothReveal(mapView);
                     }
                 });
             }
         };
 
-        XposedBridge.hookAllConstructors(SurfaceView.class, mapViewHook);
-        XposedBridge.hookAllConstructors(TextureView.class, mapViewHook);
+        XposedBridge.hookAllConstructors(TextureView.class, smoothRenderHook);
+        XposedBridge.hookAllConstructors(SurfaceView.class, smoothRenderHook);
+        XposedBridge.hookAllConstructors(WebView.class, smoothRenderHook);
     }
 
-    private void attachSmoothMask(View mapView) {
-        if (!(mapView.getParent() instanceof ViewGroup)) {
+    private void startSmoothReveal(final View mapView) {
+        // 防止同一视图重复触发动画
+        if ("smooth_revealed".equals(mapView.getTag())) {
             return;
         }
-        ViewGroup parent = (ViewGroup) mapView.getParent();
+        mapView.setTag("smooth_revealed");
 
-        final View maskView = new View(mapView.getContext());
-        maskView.setBackgroundColor(MAP_DAY_BG);
+        // 初始隐藏首帧未渲染完的生硬画面，露出底层柔和米白背景
+        mapView.setAlpha(0f);
 
-        ViewGroup.LayoutParams params = new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        );
-
-        if (parent instanceof FrameLayout) {
-            parent.addView(maskView, params);
-
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                maskView.animate()
-                        .alpha(0f)
-                        .setDuration(120L)
-                        .withEndAction(() -> parent.removeView(maskView))
-                        .start();
-            }, MASK_DELAY_MS);
-        }
-    }
-
-    private void prewarmMapEngine(ClassLoader classLoader) {
-        Looper.myQueue().addIdleHandler(() -> {
-            try {
-                String[] mapClasses = {
-                    "com.amap.api.maps.MapsInitializer",
-                    "com.tencent.tencentmap.mapsdk.maps.TencentMapInitializer"
-                };
-                for (String cls : mapClasses) {
-                    try {
-                        Class.forName(cls, true, classLoader);
-                    } catch (ClassNotFoundException ignored) {
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-            return false;
-        });
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            mapView.animate()
+                    .alpha(1f)
+                    .setDuration(SMOOTH_FADE_MS)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }, RENDER_BUFFER_MS);
     }
 }
