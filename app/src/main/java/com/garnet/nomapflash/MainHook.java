@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -19,8 +20,10 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class MainHook implements IXposedHookLoadPackage {
 
-    private static final long MASK_DELAY_MS = 70L;
-    private static final int SAFE_BG_COLOR = Color.parseColor("#18191C");
+    // 100ms 柔和平滑过渡
+    private static final long MASK_DELAY_MS = 100L;
+    // 贴近高德/腾讯地图日间底色的米白灰（不黑屏、不破坏状态栏）
+    private static final int MAP_DAY_BG = Color.parseColor("#F4F4F2");
     private static boolean isMapPrewarmed = false;
 
     @Override
@@ -29,6 +32,7 @@ public class MainHook implements IXposedHookLoadPackage {
             return;
         }
 
+        // 1. 仅针对订单/地图页面设置地图同色底色，不改动状态栏属性
         XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
@@ -37,7 +41,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
                 if (className.contains("order") || className.contains("map") || className.contains("detail") || className.contains("delivery")) {
                     if (activity.getWindow() != null) {
-                        activity.getWindow().setBackgroundDrawable(new ColorDrawable(SAFE_BG_COLOR));
+                        activity.getWindow().setBackgroundDrawable(new ColorDrawable(MAP_DAY_BG));
                     }
                 }
 
@@ -48,26 +52,32 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         });
 
-        XposedBridge.hookAllConstructors(SurfaceView.class, new XC_MethodHook() {
+        // 2. 同时拦截 SurfaceView 和 TextureView（涵盖高德/腾讯地图所有渲染视图）
+        XC_MethodHook mapViewHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                final SurfaceView surfaceView = (SurfaceView) param.thisObject;
-                surfaceView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-                surfaceView.setBackgroundColor(SAFE_BG_COLOR);
-
-                surfaceView.post(() -> attachSmoothMask(surfaceView));
+                final View mapView = (View) param.thisObject;
+                // 避免误伤相机扫码或视频播放控件，仅处理宽大于 300px 的大尺寸视图
+                mapView.post(() -> {
+                    if (mapView.getWidth() > 300 && mapView.getHeight() > 300) {
+                        attachSmoothMask(mapView);
+                    }
+                });
             }
-        });
+        };
+
+        XposedBridge.hookAllConstructors(SurfaceView.class, mapViewHook);
+        XposedBridge.hookAllConstructors(TextureView.class, mapViewHook);
     }
 
-    private void attachSmoothMask(SurfaceView surfaceView) {
-        if (!(surfaceView.getParent() instanceof ViewGroup)) {
+    private void attachSmoothMask(View mapView) {
+        if (!(mapView.getParent() instanceof ViewGroup)) {
             return;
         }
-        ViewGroup parent = (ViewGroup) surfaceView.getParent();
+        ViewGroup parent = (ViewGroup) mapView.getParent();
 
-        final View maskView = new View(surfaceView.getContext());
-        maskView.setBackgroundColor(SAFE_BG_COLOR);
+        final View maskView = new View(mapView.getContext());
+        maskView.setBackgroundColor(MAP_DAY_BG);
 
         ViewGroup.LayoutParams params = new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -76,12 +86,11 @@ public class MainHook implements IXposedHookLoadPackage {
 
         if (parent instanceof FrameLayout) {
             parent.addView(maskView, params);
-            surfaceView.setBackground(null);
 
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 maskView.animate()
                         .alpha(0f)
-                        .setDuration(80L)
+                        .setDuration(120L)
                         .withEndAction(() -> parent.removeView(maskView))
                         .start();
             }, MASK_DELAY_MS);
